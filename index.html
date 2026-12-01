@@ -23,7 +23,7 @@ html,body{margin:0;height:100%;background:#000;color:#fff;font-family:"Segoe UI"
 .carr{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;max-width:calc(100vw - 440px)}
 @media (max-width:760px){.carr{max-width:calc(100vw - 330px)}}
 .flecha{flex:0 0 auto;width:34px;height:34px;border-radius:50%;border:1px solid rgba(255,255,255,.45);background:rgba(0,44,65,.6);color:#fff;font:700 18px/1 inherit;cursor:pointer}
-.esc{display:flex;gap:10px;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;padding:4px 2px;cursor:grab;touch-action:none;
+.esc{display:flex;gap:10px;overflow-x:auto;scrollbar-width:none;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;padding:4px 2px;cursor:grab;touch-action:pan-x;
   -webkit-mask-image:linear-gradient(90deg,transparent,#000 22px,#000 calc(100% - 22px),transparent);mask-image:linear-gradient(90deg,transparent,#000 22px,#000 calc(100% - 22px),transparent)}
 .esc.arrastre{cursor:grabbing;scroll-snap-type:none}
 .esc::-webkit-scrollbar{display:none}
@@ -127,8 +127,10 @@ function sid(){ return escena + '_' + modo; }
 function iniciar(){
   const scenes = {}; Object.keys(DATOS.escenas).forEach(k => scenes[k] = configEscena(k));
   viewer = pannellum.viewer('pano', {default:{firstScene:sid(), sceneFadeDuration:900, autoLoad:true, showControls:false, compass:false,
-            hfov:100, minHfov:45, maxHfov:120, orientationOnByDefault:false, friction:0.2, mouseZoom:true, keyboardZoom:true}, scenes});
-  viewer.on('load', ()=>{ if(giro) viewer.startOrientation(); });
+            hfov:100, minHfov:45, maxHfov:120, orientationOnByDefault:false, friction:0.15, mouseZoom:true, keyboardZoom:true}, scenes});
+  viewer.on('load', ()=>{ if(giro) recentrar(); });
+  ['mousedown','touchstart'].forEach(t=>viewer.on(t, ()=>{ tocando=true; }));
+  ['mouseup','touchend'].forEach(t=>viewer.on(t, ()=>{ tocando=false; recentrar(); }));
   pintar();
 }
 function pintar(){
@@ -151,9 +153,36 @@ async function permiso(){
         return (await DeviceOrientationEvent.requestPermission())==='granted'; } }catch(e){ return false; }
   return 'DeviceOrientationEvent' in window;
 }
+// ---- giroscopio propio (2026-12-01): el visor sigue al celular en cada cuadro, sin retraso ni saltos
+let sensor=null, ref=null, tocando=false, suave=null, bucle=null;
+function anguloPantalla(){ return (screen.orientation && typeof screen.orientation.angle==='number') ? screen.orientation.angle : (window.orientation||0); }
+function vistaSensor(a,b,g){
+  const d=Math.PI/180, x=b*d/2, y=a*d/2, z=-g*d/2;
+  const c1=Math.cos(x), c2=Math.cos(y), c3=Math.cos(z), s1=Math.sin(x), s2=Math.sin(y), s3=Math.sin(z);
+  let q=[s1*c2*c3+c1*s2*s3, c1*s2*c3-s1*c2*s3, c1*c2*s3-s1*s2*c3, c1*c2*c3+s1*s2*s3];      // euler YXZ (beta, alpha, -gamma)
+  const mul=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1], a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0], a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3], a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
+  q=mul(q,[-Math.SQRT1_2,0,0,Math.SQRT1_2]);                                               // la camara mira por la espalda del celular
+  const o=-anguloPantalla()*d/2; q=mul(q,[0,0,Math.sin(o),Math.cos(o)]);                     // celular en horizontal o vertical
+  const [qx,qy,qz,qw]=q;                                                                  // adelante = q * (0,0,-1)
+  const fx=-(2*(qx*qz+qw*qy)), fy=-(2*(qy*qz-qw*qx)), fz=-(1-2*(qx*qx+qy*qy));
+  return {yaw:Math.atan2(fx,-fz)/d, pitch:Math.asin(Math.max(-1,Math.min(1,fy)))/d};
+}
+function alSensor(ev){ if(ev.alpha==null) return; sensor=vistaSensor(ev.alpha, ev.beta, ev.gamma); }
+function recentrar(){ if(!viewer||!sensor) { ref=null; return; } ref={s:sensor.yaw, v:viewer.getYaw()}; suave=null; }
+function cuadro(){
+  if(giro && viewer && sensor && !tocando){
+    if(!ref) recentrar();
+    let y=ref.v+(sensor.yaw-ref.s); y=((y+540)%360)-180; const p=Math.max(-85,Math.min(85,sensor.pitch));
+    if(!suave) suave={y:y,p:p}; else { let dy=((y-suave.y+540)%360)-180; suave.y+=dy*0.55; suave.p+=(p-suave.p)*0.55; }
+    viewer.setYaw(((suave.y+540)%360)-180, false); viewer.setPitch(suave.p, false);
+  }
+  bucle=requestAnimationFrame(cuadro);
+}
+window.addEventListener('orientationchange', ()=>setTimeout(recentrar,250));
 async function activarGiro(on){
-  if(on){ const ok = await permiso(); if(!ok){ giro=false; $('giro').classList.remove('on'); return; } giro=true; try{viewer.startOrientation();}catch(e){} }
-  else { giro=false; try{viewer.stopOrientation();}catch(e){} }
+  if(on){ const ok = await permiso(); if(!ok){ giro=false; $('giro').classList.remove('on'); return; }
+          giro=true; window.addEventListener('deviceorientation', alSensor, true); ref=null; if(!bucle) cuadro(); }
+  else { giro=false; window.removeEventListener('deviceorientation', alSensor, true); }
   $('giro').classList.toggle('on', giro);
 }
 function pantallaCompleta(){
@@ -174,8 +203,8 @@ DATOS.orden.forEach(k=>{ const b=document.createElement('button'); b.dataset.e=k
 // carrusel: arrastrar con el dedo o el mouse, flechas para avanzar / retroceder
 (function(){ const e=$('esc'); let x0=0, s0=0, abajo=false, pid=null;
   // arrastre propio para mouse y dedo (pointer capture): no depende del scroll nativo, que el visor 360 puede bloquear
-  e.addEventListener('pointerdown', ev=>{ abajo=true; pid=ev.pointerId; x0=ev.clientX; s0=e.scrollLeft; e.dataset.movido='0'; e.classList.add('arrastre'); });
-  e.addEventListener('pointermove', ev=>{ if(!abajo || ev.pointerId!==pid) return; const d=ev.clientX-x0;
+  e.addEventListener('pointerdown', ev=>{ if(ev.pointerType!=='mouse') return; abajo=true; pid=ev.pointerId; x0=ev.clientX; s0=e.scrollLeft; e.dataset.movido='0'; e.classList.add('arrastre'); });
+  e.addEventListener('pointermove', ev=>{ if(!abajo || ev.pointerId!==pid || ev.pointerType!=='mouse') return; const d=ev.clientX-x0;
     if(Math.abs(d)>6 && e.dataset.movido!=='1'){ e.dataset.movido='1'; try{ e.setPointerCapture(pid); }catch(_){} }
     if(e.dataset.movido==='1'){ e.scrollLeft=s0-d; ev.preventDefault(); } }, {passive:false});
   const soltar=()=>{ if(!abajo) return; abajo=false; e.classList.remove('arrastre'); try{ e.releasePointerCapture(pid); }catch(_){} setTimeout(()=>{ e.dataset.movido='0'; }, 80); };
@@ -183,6 +212,7 @@ DATOS.orden.forEach(k=>{ const b=document.createElement('button'); b.dataset.e=k
   e.addEventListener('wheel', ev=>{ if(Math.abs(ev.deltaY)>Math.abs(ev.deltaX)){ e.scrollLeft+=ev.deltaY; ev.preventDefault(); } }, {passive:false});
   const paso=()=> (e.querySelector('button')||{offsetWidth:140}).offsetWidth+10;
   $('izq').onclick=()=>e.scrollBy({left:-paso()*2, behavior:'smooth'}); $('der').onclick=()=>e.scrollBy({left:paso()*2, behavior:'smooth'});
+  ['touchstart','touchmove','pointerdown'].forEach(t=>e.addEventListener(t, ev=>ev.stopPropagation(), {passive:true}));
   e.dataset.movido='0'; })();
 document.querySelectorAll('#modos button').forEach(b => b.onclick = ()=>{ if(modo===b.dataset.m) return; modo = b.dataset.m; cargar(true); });
 $('giro').onclick = ()=>activarGiro(!giro);
